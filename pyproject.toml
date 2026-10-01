@@ -1,0 +1,14 @@
+[project]
+name = "arrow-tab"
+version = "0.1.0"
+description = "A small tool for publishing Apache Arrow Datasets to Tableau Server/Cloud"
+readme = "README.md"
+authors = [
+    { name = "Dimos Konstantinos", email = "konstantinos.dimos@themart.gr" }
+]
+requires-python = ">=3.12"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
