@@ -17,7 +17,7 @@ class ArrowTabPipeline:
         return self.publish()
 
 
-class Plan:
+class PlanInfo:
     pass
 
 
