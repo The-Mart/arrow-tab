@@ -3,7 +3,7 @@ class ArrowTabPipeline:
         pass
 
     def plan(self):
-        return Plan()
+        return PlanInfo()
 
     def build_hyper(self):
         return BuildInfo()
