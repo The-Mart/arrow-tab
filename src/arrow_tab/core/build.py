@@ -36,17 +36,21 @@ def build_hyper_database(
     datasource_name: str,
     table_definition: TableDefinition,
     target_schema: pa.Schema,
-    hyper_home_dir: Path = Path.home() / ".hyper-repo",
-    temp_dir: Path | None = None,
+    hyper_home_dir: Path,
+    temp_dir: Path,
+    log_dir: Path,
 ) -> int:
     hyper_home_dir.mkdir(parents=True, exist_ok=True)
-    if temp_dir is None:
-        temp_dir = hyper_home_dir / "tmp"
     temp_dir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    hyper_parameters = {
+        "log_dir": str(log_dir),
+        "log_file_max_count": "5",
+        "log_file_size_limit": "100M",
+    }
 
     safe_name = datasource_name.replace(" ", "_").lower()
-    # Pipeline name in the file name keeps concurrent runs on the same datasource
-    # from overwriting (or locking) each other's .hyper file.
     hyper_path = (
         hyper_home_dir / f"{safe_name}__{arrow_tab_pipelines_name}.hyper"
     ).as_posix()
@@ -60,7 +64,10 @@ def build_hyper_database(
                 for batch in reader:
                     writer.write_batch(_cast_batch(batch, target_schema))
 
-        with HyperProcess(Telemetry.DO_NOT_SEND_USAGE_DATA_TO_TABLEAU) as hyper:
+        with HyperProcess(
+            Telemetry.DO_NOT_SEND_USAGE_DATA_TO_TABLEAU,
+            parameters=hyper_parameters,
+        ) as hyper:
             with Connection(
                 endpoint=hyper.endpoint,
                 database=hyper_path,
