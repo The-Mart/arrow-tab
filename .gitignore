@@ -5,3 +5,8 @@ build/
 dist/
 wheels/
 *.egg-info
+
+# Hyper Logs
+**hyperd.log**
+**.hyper
+tmp

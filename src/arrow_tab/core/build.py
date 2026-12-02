@@ -1,26 +1,78 @@
+import tempfile
+from pathlib import Path
+
 import pyarrow as pa
+import pyarrow.compute as pc
 from tableauhyperapi import (
     Connection,
     CreateMode,
     HyperProcess,
-    Inserter,
-    SchemaName,
     TableDefinition,
     Telemetry,
 )
+from tableauhyperapi.sql import escape_string_literal
+
+
+def _cast_batch(batch: pa.RecordBatch, target_schema: pa.Schema) -> pa.RecordBatch:
+    """Cast a batch to the Hyper-compatible schema.
+
+    Overflow checks stay on (a uint64 above 2**63-1 raises ArrowInvalid);
+    sub-microsecond precision is dropped, since Hyper stores times and
+    timestamps in microseconds.
+    """
+    columns = [
+        pc.cast(
+            column,
+            options=pc.CastOptions(target_type=field.type, allow_time_truncate=True),
+        )
+        for column, field in zip(batch.columns, target_schema)
+    ]
+    return pa.RecordBatch.from_arrays(columns, schema=target_schema)
 
 
 def build_hyper_database(
+    arrow_tab_pipelines_name: str,
     reader: pa.RecordBatchReader,
-    table_definition: TableDefinition,
     datasource_name: str,
-):
-    batch_index = 0
-    with HyperProcess(Telemetry.DO_NOT_SEND_USAGE_DATA_TO_TABLEAU) as hyper:
-        with Connection(endpoint=hyper.endpoint, database = datasource_name.replace(" ", "_").lower()+".hyper", create_mode=CreateMode.CREATE_AND_REPLACE) as conn:
-            conn.catalog.create_schema_if_not_exists(SchemaName(datasource_name,"Schema"))
-            conn.catalog.create_table(table_definition)
-            with Inserter(connection=conn, arg=table_definition) as inserter:
+    table_definition: TableDefinition,
+    target_schema: pa.Schema,
+    hyper_home_dir: Path = Path.home() / ".hyper-repo",
+    temp_dir: Path | None = None,
+) -> int:
+    hyper_home_dir.mkdir(parents=True, exist_ok=True)
+    if temp_dir is None:
+        temp_dir = hyper_home_dir / "tmp"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_name = datasource_name.replace(" ", "_").lower()
+    # Pipeline name in the file name keeps concurrent runs on the same datasource
+    # from overwriting (or locking) each other's .hyper file.
+    hyper_path = (
+        hyper_home_dir / f"{safe_name}__{arrow_tab_pipelines_name}.hyper"
+    ).as_posix()
+
+    with tempfile.TemporaryDirectory(
+        dir=temp_dir, prefix=f"{arrow_tab_pipelines_name}-"
+    ) as tmp:
+        arrow_path = Path(tmp) / "data.arrows"
+        with pa.OSFile(str(arrow_path), "wb") as sink:
+            with pa.ipc.new_stream(sink, target_schema) as writer:
                 for batch in reader:
-                    inserter.add_rows(zip(*batch.to_pydict().values()))
-                    batch_index += 1
+                    writer.write_batch(_cast_batch(batch, target_schema))
+
+        with HyperProcess(Telemetry.DO_NOT_SEND_USAGE_DATA_TO_TABLEAU) as hyper:
+            with Connection(
+                endpoint=hyper.endpoint,
+                database=hyper_path,
+                create_mode=CreateMode.CREATE_AND_REPLACE,
+            ) as conn:
+                conn.catalog.create_schema_if_not_exists(
+                    table_definition.table_name.schema_name
+                )
+                conn.catalog.create_table(table_definition)
+                row_count = conn.execute_command(
+                    f"COPY {table_definition.table_name} "
+                    f"FROM {escape_string_literal(str(arrow_path))} "
+                    f"WITH (FORMAT ARROWSTREAM)"
+                )
+    return row_count
