@@ -83,3 +83,7 @@ def build_hyper_database(
                     f"WITH (FORMAT ARROWSTREAM)"
                 )
     return row_count
+
+
+class BuildInfo:
+    pass

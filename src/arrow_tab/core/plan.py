@@ -1,12 +1,37 @@
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import NamedTuple
 
 import pyarrow as pa
 from tableauhyperapi import Nullability, SqlType, TableDefinition, TableName
 
+from pyarrow import
+from arrow_tab.core.pipeline import ArrowTabPipeline
+
+_ArrowDecimal = (
+    pa.Decimal128Type,
+    pa.Decimal256Type,
+    pa.Decimal32Type,
+    pa.Decimal64Type,
+)
+
+_ArrowText = (
+    pa.utf8(),
+    pa.string(),
+)
 
 class TypeMap(NamedTuple):
     tableau_schema: SqlType
     pyarrow_type: pa.DataType
+
+@dataclass
+class SchemaMap:
+    tableau_table_definition: TableDefinition
+    arrow_schema: pa.Schema
+
+    def __iter__(self):
+        yield from zip(self.tableau_table_definition.columns, self.arrow_schema)
 
 
 def resolve_type(t: pa.DataType) -> TypeMap:
@@ -51,7 +76,7 @@ def resolve_type(t: pa.DataType) -> TypeMap:
 
 def define_tableau_schema(
     arrow_schema: pa.Schema,
-) -> tuple[TableDefinition, pa.Schema]:
+) -> SchemaMap:
     """Return the Hyper table definition and the Arrow schema to cast batches to."""
     tableau_fields: list[TableDefinition.Column] = []
     target_fields: list[pa.Field] = []
@@ -66,7 +91,33 @@ def define_tableau_schema(
         target_fields.append(
             pa.field(field.name, type_map.pyarrow_type, field.nullable)
         )
-    return (
+    return SchemaMap(
         TableDefinition(TableName("Extract", "Extract"), tableau_fields),
         pa.schema(target_fields),
     )
+
+
+class PlanInfo:
+    def __init__(
+        self,
+        arrow_tab_pipeline: ArrowTabPipeline,
+        schema_map: SchemaMap,
+    ):
+        self.arrow_tab_pipeline = arrow_tab_pipeline
+        self.schema_map = schema_map
+        self.start_time = datetime.now().astimezone()
+        self.end_time = None
+
+    def _to_dict(self):
+        result = dict()
+
+        for tab, arr in self.schema_map:
+            result[arr.name] = dict()
+            result[arr.name]["arrow_type"] = str(arr.type)
+            result[arr.name]["tableau_type"] = str(tab.type)
+            result[arr.name]["nullable"] = str(arr.nullable)
+            if isinstance(arr.type, _ArrowDecimal):
+                result[arr.name]["decimal_meta"] = {
+                    "precision": arr.type.precision,
+                    "scale": arr.type.scale,
+                }
