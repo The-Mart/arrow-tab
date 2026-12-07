@@ -1,0 +1,12 @@
+.venv
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Hyper Logs
+**hyperd.log**
+**.hyper
+tmp

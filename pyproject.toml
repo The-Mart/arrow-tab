@@ -7,8 +7,17 @@ authors = [
     { name = "Dimos Konstantinos", email = "konstantinos.dimos@themart.gr" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pyarrow>=25.0.1",
+    "tableauhyperapi>=0.0.26700",
+    "tableauserverclient>=0.41",
+]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pyarrow-stubs>=20.0.0.20260819",
+]
