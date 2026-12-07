@@ -1,28 +1,21 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pyarrow as pa
 from tableauhyperapi import Nullability, SqlType, TableDefinition, TableName
 
-from pyarrow import
-from arrow_tab.core.pipeline import ArrowTabPipeline
+if TYPE_CHECKING:
+    # Imported only for type hints: pipeline.py imports this module at runtime,
+    # so a runtime import here would be circular.
+    from arrow_tab.core.pipeline import ArrowTabPipeline
 
-_ArrowDecimal = (
-    pa.Decimal128Type,
-    pa.Decimal256Type,
-    pa.Decimal32Type,
-    pa.Decimal64Type,
-)
-
-_ArrowText = (
-    pa.utf8(),
-    pa.string(),
-)
 
 class TypeMap(NamedTuple):
-    tableau_schema: SqlType
+    tableau_type: SqlType
     pyarrow_type: pa.DataType
 
 @dataclass
@@ -47,10 +40,15 @@ def resolve_type(t: pa.DataType) -> TypeMap:
         return TypeMap(SqlType.int(), pa.int32())
     if pa.types.is_uint32(t) or pa.types.is_int64(t) or pa.types.is_uint64(t):
         return TypeMap(SqlType.big_int(), pa.int64())
-    if pa.types.is_decimal128(t):
+    if pa.types.is_decimal(t):
+        # Covers decimal32/64/128/256. Precision above 18 does not fit Hyper's
+        # NUMERIC, so it becomes DOUBLE; the rest is cast to decimal128, the
+        # width Hyper's Arrow reader expects.
         if t.precision > 18:
             return TypeMap(SqlType.double(), pa.float64())
-        return TypeMap(SqlType.numeric(t.precision, t.scale), t)
+        return TypeMap(
+            SqlType.numeric(t.precision, t.scale), pa.decimal128(t.precision, t.scale)
+        )
     if pa.types.is_float32(t):
         return TypeMap(SqlType.float(), t)
     if pa.types.is_float64(t):
@@ -86,7 +84,7 @@ def define_tableau_schema(
             Nullability.NULLABLE if field.nullable else Nullability.NOT_NULLABLE
         )
         tableau_fields.append(
-            TableDefinition.Column(field.name, type_map.tableau_schema, nullability)
+            TableDefinition.Column(field.name, type_map.tableau_type, nullability)
         )
         target_fields.append(
             pa.field(field.name, type_map.pyarrow_type, field.nullable)
@@ -97,27 +95,69 @@ def define_tableau_schema(
     )
 
 
+@dataclass(frozen=True)
 class PlanInfo:
-    def __init__(
-        self,
-        arrow_tab_pipeline: ArrowTabPipeline,
-        schema_map: SchemaMap,
-    ):
-        self.arrow_tab_pipeline = arrow_tab_pipeline
-        self.schema_map = schema_map
-        self.start_time = datetime.now().astimezone()
-        self.end_time = None
+    datasource_name: str
+    pipeline: ArrowTabPipeline
+    schema_map: SchemaMap | None
+    start_time: datetime
+    end_time: datetime
+    was_succesful: bool
+    plan_path: Path
+    error: str | None = None
 
-    def _to_dict(self):
-        result = dict()
+    @property
+    def pipeline_name(self):
+        return self.pipeline.pipeline_name
 
-        for tab, arr in self.schema_map:
-            result[arr.name] = dict()
-            result[arr.name]["arrow_type"] = str(arr.type)
-            result[arr.name]["tableau_type"] = str(tab.type)
-            result[arr.name]["nullable"] = str(arr.nullable)
-            if isinstance(arr.type, _ArrowDecimal):
-                result[arr.name]["decimal_meta"] = {
-                    "precision": arr.type.precision,
-                    "scale": arr.type.scale,
-                }
+    @property
+    def pipeline_dir(self):
+        return self.pipeline.pipelines_dir
+
+    def to_dict(self) -> dict[str, Any]:
+        columns = []
+        if self.schema_map is not None:
+            source_schema = self.pipeline.arrow_reader.schema
+            for (column, target_field), source_field in zip(
+                self.schema_map, source_schema
+            ):
+                columns.append(
+                    {
+                        "name": target_field.name,
+                        "source_arrow_type": str(source_field.type),
+                        "cast_arrow_type": str(target_field.type),
+                        "tableau_type": str(column.type),
+                        "nullable": target_field.nullable,
+                    }
+                )
+        return {
+            "step": "plan",
+            "pipeline_name": self.pipeline_name,
+            "datasource_name": self.datasource_name,
+            "was_succesful": self.was_succesful,
+            "start_time": self.start_time.isoformat(),
+            "end_time": self.end_time.isoformat(),
+            "duration_seconds": (self.end_time - self.start_time).total_seconds(),
+            "columns": columns,
+            "error": self.error,
+        }
+
+    def __str__(self):
+        header = (
+            f"The PLAN of the {self.pipeline_name} pipeline "
+            f"for the {self.datasource_name} datasource "
+        )
+        # schema_map is None when planning failed, so only count types on success.
+        if self.was_succesful and self.schema_map is not None:
+            outcome = (
+                f"was completed SUCCESSFULLY, mapping "
+                f"{len(self.schema_map.arrow_schema)} Arrow types to Tableau data types."
+            )
+        else:
+            outcome = f"was completed with ERRORS: {self.error}"
+        return (
+            header
+            + outcome
+            + "\n"
+            + f"For more details, look at the stored PLAN INFO in: {self.plan_path}"
+        )

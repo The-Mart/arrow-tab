@@ -29,19 +29,22 @@ data = pa.table(
         "bin": pa.array([b"x", None], pa.binary()),
     }
 )
-tdef, target = define_tableau_schema(data.schema)
+sm = define_tableau_schema(data.schema)
+tdef, target = sm.tableau_table_definition, sm.arrow_schema
 for c in tdef.columns:
     print(c.name, c.type, c.nullability)
-n = build_hyper_database(
+built = build_hyper_database(
     "e2e",
     pa.RecordBatchReader.from_batches(data.schema, data.to_batches()),
     "My Source",
     tdef,
     target,
     hyper_home_dir=out,
+    temp_dir=out / "tmp",
+    log_dir=out / "logs",
 )
-print("rows:", n)
-hp = out / "my_source__e2e.hyper"
+print("rows:", built.row_count)
+hp = built.hyper_path
 with (
     HyperProcess(Telemetry.DO_NOT_SEND_USAGE_DATA_TO_TABLEAU) as h,
     Connection(h.endpoint, hp) as c,
@@ -51,7 +54,8 @@ with (
 print("tmp left over:", list((out / "tmp").iterdir()))
 
 bad = pa.table({"u64": pa.array([2**64 - 1], pa.uint64())})
-tdef, target = define_tableau_schema(bad.schema)
+sm = define_tableau_schema(bad.schema)
+tdef, target = sm.tableau_table_definition, sm.arrow_schema
 try:
     build_hyper_database(
         "ovf",
@@ -60,6 +64,8 @@ try:
         tdef,
         target,
         hyper_home_dir=out,
+        temp_dir=out / "tmp",
+        log_dir=out / "logs",
     )
     print("OVERFLOW NOT CAUGHT")
 except pa.ArrowInvalid as e:
